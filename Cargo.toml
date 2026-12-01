@@ -36,7 +36,7 @@ unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
-nursery = { level = "warn", priority = -1 }
+# nursery dropped 2026-12-01 (owner ruling #869, GOH.NONURSERY): unstable, known false positives.
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
