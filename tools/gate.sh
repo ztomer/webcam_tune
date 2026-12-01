@@ -33,6 +33,8 @@ case "${1:-}" in
     # The Rust layer: fmt, pedantic clippy, cargo audit (deny list in .cargo/audit.toml),
     # machete, no-#[allow], and the tests under the coverage floor in .gatesrc.
     "$GOH/gates/rust_gate.sh"  .
+    # The FFI glue's evidence (tools/cov_floors.json): src/notify.rs under the address sanitizer.
+    ./tools/asan_notify.sh
     #   "$GOH/gates/py_gate.sh"    .
     #   "$GOH/gates/swift_gate.sh" .
     # Layer 3 (genuinely local checks): create ./tools/repo_gates.sh and

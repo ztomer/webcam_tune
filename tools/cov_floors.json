@@ -1,0 +1,9 @@
+{"uniform": 85,
+ "glue": {"rust": {
+  "files": {
+   "src/camera.rs": {"kind": "device", "reason": "UVC control transfers over nusb: only the Kiyo Pro answers them",
+                     "evidence": {"kind": "live", "test": "tests/live_camera.rs::round_trip"}},
+   "src/notify.rs": {"kind": "ffi", "reason": "IOKit hot-plug and power callbacks",
+                     "evidence": {"kind": "sanitizer", "step": "asan-notify", "test": "tests/notify_ffi.rs"}}},
+  "cap": {"max_lines": 175},
+  "covered": {"min_lines": 75}}}}

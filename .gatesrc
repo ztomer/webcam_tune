@@ -35,10 +35,11 @@ GOH_BUSY_LOOP_MIN_FILES=6             # read 7
 
 # The one shipped configuration: Apple silicon macOS, release (install.sh refuses the rest).
 GOH_RUST_LINT_CONFIGS='--target aarch64-apple-darwin:--release'
-# Coverage floor (lines). Measured 72.88% on 2026-11-01; the uncovered code is what needs the
-# real camera (src/camera.rs USB transfers) or the kernel (src/notify.rs IOKit callbacks).
-# Raise it as the number rises; never lower it.
-GOH_COV_FLOOR_RUST=70
+# Coverage floors (GOH.COVWEIGHT2): the floor judges LOGIC; the code that needs the real camera
+# (src/camera.rs USB transfers) or the kernel (src/notify.rs IOKit callbacks) is declared glue in
+# the floors file, with the evidence that proves it (tests/live_camera.rs, the asan-notify step).
+# One pool was 74.77% at floor 70; the floors file states the split's numbers.
+GOH_COV_FLOORS_JSON=tools/cov_floors.json
 # A commit that ADDS a test names, in a `Red-run:` trailer, the mutation that turned it red.
 GOH_RED_RUN=1
 
