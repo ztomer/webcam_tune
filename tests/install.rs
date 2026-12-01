@@ -21,6 +21,33 @@ fn install_sh(args: &[&str], os: &str, arch: &str) -> Output {
         .unwrap()
 }
 
+/// The child `cargo build` as a user's shell runs it. Under the coverage gate this test process
+/// carries `cargo llvm-cov`'s instrumented-build environment (its rustc wrapper and flags, its
+/// target and build dirs, the profile file), and a child that inherited it built the installer's
+/// release binary instrumented, into the coverage cache, serialised behind the other install
+/// test's build. The push gate names its build dir in a config file, never this environment, so
+/// clearing it leaves the gate's own warm build dir in force.
+fn as_a_user_builds(cmd: &mut Command) -> &mut Command {
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if name.starts_with("CARGO_LLVM_COV")
+            || name.starts_with("__CARGO_LLVM_COV")
+            || matches!(
+                &*name,
+                "CARGO_TARGET_DIR"
+                    | "CARGO_BUILD_BUILD_DIR"
+                    | "RUSTC_WRAPPER"
+                    | "RUSTFLAGS"
+                    | "CARGO_ENCODED_RUSTFLAGS"
+                    | "LLVM_PROFILE_FILE"
+            )
+        {
+            cmd.env_remove(&key);
+        }
+    }
+    cmd
+}
+
 #[test]
 fn only_apple_silicon_macos_passes_the_platform_gate() {
     assert!(
@@ -91,7 +118,7 @@ fn a_full_install_and_uninstall_lands_and_removes_every_file() {
     let root = std::env::temp_dir().join(format!("webcam-install-{}", std::process::id()));
     let (prefix, agents, xdg) = (root.join("prefix"), root.join("agents"), root.join("xdg"));
     let run = |args: &[&str]| {
-        Command::new("bash")
+        as_a_user_builds(&mut Command::new("bash"))
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))
             .args(args)
             .env("PREFIX", &prefix)
@@ -197,8 +224,15 @@ fn the_one_line_installer_clones_the_newest_release_and_installs_from_it() {
     git(&remote, &["tag", "v9.9.9"]);
 
     let script = std::fs::read(here.join("install.sh")).unwrap();
-    let mut child = Command::new("bash")
+    // Its own target and build dirs, inside the root, and the release profile without LTO: the
+    // subject here is the bootstrap (newest tag, cloned, its installer run); the shipped profile's
+    // whole-program link is built by the full install above, and here it cost 4 of 7 s.
+    let mut child = as_a_user_builds(&mut Command::new("bash"))
         .current_dir(&root)
+        .env("CARGO_TARGET_DIR", root.join("cargo-target"))
+        .env("CARGO_BUILD_BUILD_DIR", root.join("cargo-build"))
+        .env("CARGO_PROFILE_RELEASE_LTO", "false")
+        .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
         .env("WEBCAM_TUNE_REPO", &remote)
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_CONFIG_HOME", root.join("config"))
@@ -227,6 +261,13 @@ fn the_one_line_installer_clones_the_newest_release_and_installs_from_it() {
     assert!(
         root.join("config/webcam_tune/profiles/kiyo-pro.toml")
             .exists()
+    );
+    // The clone's build stays in the test's own root and goes with it: its workspace path is new
+    // every run, so a build dir keyed on that path (~/.cargo/build/<hash>) is a cold 56 MB left
+    // behind per run.
+    assert!(
+        root.join("cargo-build/release").is_dir(),
+        "the clone built inside the test root"
     );
     std::fs::remove_dir_all(&root).unwrap();
 }
