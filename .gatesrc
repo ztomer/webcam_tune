@@ -60,3 +60,17 @@ GOH_PLURAL_HEDGE_MIN_FILES=18
 GOH_DEAD_PORT_MIN_FILES=9               # read 11 (2026-11-16, GOH.FLOORREQ)
 GOH_LOCALE_PREFIX_MIN_FILES=6           # read 7
 GOH_WORKFLOW_PINS_MIN_REFS=0      # no workflow (GOH.PUBLICCIUNREADABLE)
+GOH_RELEASE_QUIET_MIN_FILES=1           # read 1 (2026-12-02, WT.RELEASEKIT: tools/ship_release.sh)
+
+# How `goh ship` releases this repo (WT.RELEASEKIT, 2026-12-02). goh refused it ("tags releases but
+# declares no GOH_SHIP_RELEASE"), so v0.1.0 was a hand tag + push. tools/ship_release.sh writes ship's
+# version to Cargo.toml and Cargo.lock's own entry in a `chore: version X` commit, then runs goh's
+# tools/release-kit/release.sh with --branch main: the gate of record below (reused from the push
+# verdict when the tree differs only in the version files, GOH.RELKITREGATE), tag, push, GitHub
+# release. `--dry-run` plans it all and publishes nothing. No CHANGELOG.md, so no
+# GOH_SHIP_CHANGELOG and the kit passes --no-changelog-check. The release kit installs nothing, so
+# install.sh (release build, binary, LaunchAgent) is ship's install step. Pinned by
+# tests/ship_release.rs.
+GOH_SHIP_RELEASE='tools/ship_release.sh {version}'
+GOH_RELEASE_GATE='tools/gate.sh --full'
+GOH_SHIP_INSTALL='./install.sh'
