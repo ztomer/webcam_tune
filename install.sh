@@ -29,14 +29,16 @@ agents="${LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
 log="$HOME/Library/Logs/webcam-tune.log"
 profiles="${XDG_CONFIG_HOME:-$HOME/.config}/webcam_tune/profiles"
 
-# The house TUI when this machine has it; the same icons in plain text otherwise.
+# The house TUI lib prints every status line when this machine has it. A stranger's `curl | bash`
+# has no house lib (gates_of_heck is private), so there the lines are plain words: the message, and
+# an error says "error:" on stderr. The marks are the lib's alone (house rule 2, `goh tui-marks`).
 if [ -f "${GOH_DIR:-$HOME/Projects/gates_of_heck}/tui/lib.sh" ]; then
     # shellcheck source=/dev/null
     . "${GOH_DIR:-$HOME/Projects/gates_of_heck}/tui/lib.sh"
 else
-    info() { printf '→ %s\n' "$1"; }
-    ok() { printf '✓ %s\n' "$1"; }
-    err() { printf '✗ %s\n' "$1" >&2; }
+    info() { printf '%s\n' "$1"; }
+    ok() { printf '%s\n' "$1"; }
+    err() { printf 'error: %s\n' "$1" >&2; }
     die() { err "$1"; exit "${2:-1}"; }
 fi
 

@@ -70,6 +70,48 @@ fn only_apple_silicon_macos_passes_the_platform_gate() {
     }
 }
 
+/// On a machine without the house TUI lib (a stranger's `curl | bash`), the installer's own
+/// helpers print plain text: no Kare mark drawn by hand (house rule 2, `goh tui-marks`), and an
+/// error still says so in words, on stderr, with the reason.
+#[test]
+fn without_the_house_lib_the_installer_prints_plain_text() {
+    let no_lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
+    assert!(!no_lib.join("tui/lib.sh").exists());
+    let run = |os: &str, arch: &str| {
+        Command::new("bash")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))
+            .arg("--check-platform")
+            .env("GOH_DIR", &no_lib)
+            .env("WEBCAM_TUNE_OS", os)
+            .env("WEBCAM_TUNE_ARCH", arch)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let marks = ['\u{2192}', '\u{b7}', '\u{2713}', '\u{2717}', '\u{26a0}'];
+    let supported = run("Darwin", "arm64");
+    assert!(supported.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&supported.stdout),
+        "supported platform\n"
+    );
+    let refused = run("Linux", "x86_64");
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.starts_with("error: unsupported: Linux/x86_64"),
+        "{stderr}"
+    );
+    for out in [&supported, &refused] {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!text.contains(marks), "a hand-drawn mark: {text}");
+    }
+}
+
 #[test]
 fn the_rendered_launch_agent_is_valid_and_runs_watch() {
     let out = install_sh(
