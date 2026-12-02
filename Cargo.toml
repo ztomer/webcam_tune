@@ -41,3 +41,8 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 exit = "warn"
+
+[lints.cargo]
+# A dependency nothing uses fails the build, and a misspelt lint name with it (GOH.CARGOBLOCKADOPT).
+unused_dependencies = "deny"
+unknown_lints = "deny"
