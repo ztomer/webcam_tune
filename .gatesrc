@@ -74,3 +74,4 @@ GOH_RELEASE_QUIET_MIN_FILES=1           # read 1 (2026-12-02, WT.RELEASEKIT: too
 GOH_SHIP_RELEASE='tools/ship_release.sh {version}'
 GOH_RELEASE_GATE='tools/gate.sh --full'
 GOH_SHIP_INSTALL='./install.sh'
+GOH_LIVE_REGION_MIN_FILES=19            # GOH.LIVEREDRAWGATE canary 2026-12-03 (EST.LIVEREGIONFLOORS)
