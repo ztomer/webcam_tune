@@ -8,9 +8,13 @@
 # over-release there aborts the run. The sanitizer needs nightly, named here at the call site;
 # --target keeps it off the build scripts and proc macros.
 set -euo pipefail
-GOH="${GOH_DIR:-${GOH:-$HOME/Projects/gates_of_heck}}"
+GOH="${GOH_DIR:-${GOH:-$HOME/.local/share/goh/root}}"
+# bash >= 5, never Apple's 3.2 (goh lib/bash5.sh): re-execs under one, or dies naming the fix.
+# shellcheck source=/dev/null
+. "$GOH/lib/bash5.sh" || exit; goh_bash5 "$@"
+# shellcheck source=/dev/null
 . "$GOH/tui/lib.sh"
-cd "$(dirname "$0")/.."
+cd "${BASH_SOURCE[0]%/*}/.."
 
 section "asan-notify"
 RUSTFLAGS="-Zsanitizer=address" RUSTDOCFLAGS="-Zsanitizer=address" \

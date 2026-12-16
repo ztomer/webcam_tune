@@ -1,70 +1,26 @@
-# No hosted CI (GOH.PUBLICCIUNREADABLE, 2026-11-29): gates_of_heck went private and a public
-# repo's Actions cannot resolve it, so .github/workflows/gate.yml went; the pre-push hook
-# (tools/gate.sh --full) is the gate of record.
-# gates_of_heck configuration. All keys optional; delete what you don't use.
-# Full key reference: docs/config.md in the gates_of_heck checkout
-# (or .gatesrc.example there for a commented starter with every key).
+# gates_of_heck configuration. All keys optional; `goh config KEY` says what each does.
+# No hosted CI (GOH.PUBLICCIUNREADABLE, 2026-11-29): gates_of_heck is private and a public repo's
+# Actions cannot read it, so the pre-push hook (tools/gate.sh --full) is the gate of record.
 GOH_MAX_LINES=500                 # file-length cap; unset disables the check
-# GOH_EXCLUDE='^vendor/|\.generated\.'  # not ours to re-style (never exempts the secrets scan)
-# GOH_ALLOW='<glyph>'                          # extra permitted characters (keep minimal)
-# GOH_LINE_EXCLUDE='third_party/'       # length-only alias
-# GOH_PY_COV_MIN=95
-# GOH_SWIFT_MODE=xcode            # or spm
-# GOH_SWIFT_SCHEME=MyAppTests
-# GOH_SWIFT_COV_MIN=95
-# GOH_MAX_SCRATCH_GB=25 etc. live OUTSIDE the gates since v0.8.0 — set them
-# in the environment for the scripts repo's bin/disk_hygiene.sh, not here.
-
-# Every scanner's floor: a full-scope scan that reads LESS than this has lost its subject and is
-# red, not clean. Nine tenths of what each read on 2026-11-01; lower one with the tree in the
-# same commit, never to absorb a scan that went blind.
-GOH_EMOJI_MIN_FILES=30                # read 34
-GOH_CONFLICT_MARKERS_MIN_FILES=30     # read 34
-GOH_FILE_LENGTH_MIN_FILES=11          # read 13
-GOH_SECRETS_MIN_FILES=30              # read 34
-GOH_SHELL_LINT_MIN_FILES=1            # read 2
-GOH_EARLY_EXIT_PIPE_MIN_FILES=6       # read 7
-GOH_DEAD_AFTER_EXEC_MIN_FILES=6       # read 7
-GOH_BARE_HOOK_INDEX_MIN_FILES=6       # read 7
-GOH_BARE_PYTHON_MIN_FILES=5           # read 6
-GOH_CHECKOUT_CREDENTIALS_MIN_FILES=0  # no workflow: goh is private, a public repo's Actions cannot resolve it (GOH.PUBLICCIUNREADABLE)
-GOH_TAP_WRITES_MIN_FILES=7            # read 8
-GOH_MD_LINKS_MIN_LINKS=2              # read 3
-GOH_UNREAPED_SPAWN_MIN_FILES=8        # read 9
-GOH_BUSY_LOOP_MIN_FILES=6             # read 7
 
 # The one shipped configuration: Apple silicon macOS, release (install.sh refuses the rest).
 GOH_RUST_LINT_CONFIGS='--target aarch64-apple-darwin:--release'
 # Coverage floors (GOH.COVWEIGHT2): the floor judges LOGIC; the code that needs the real camera
 # (src/camera.rs USB transfers) or the kernel (src/notify.rs IOKit callbacks) is declared glue in
 # the floors file, with the evidence that proves it (tests/live_camera.rs, the asan-notify step).
-# One pool was 74.77% at floor 70; the floors file states the split's numbers.
 GOH_COV_FLOORS_JSON=tools/cov_floors.json
 # A commit that ADDS a test names, in a `Red-run:` trailer, the mutation that turned it red.
 GOH_RED_RUN=1
 
-# What this repo installs on this Mac, each answering the newest tag's version (read by
-# ~/Projects/.loop installs.py for loopctl verify; LOOP.INSTALLED). An app is its /Applications path.
+# What this repo installs on this Mac, answering the newest tag's version (read by the loop's
+# installs.py for `loopctl verify`; LOOP.INSTALLED).
 GOH_INSTALLS='webcam-tune'
 
-# The one plan (goh roadmap, GOH.ROADMAPGATE): open entries only; debt in roadmap_seed.json.
+# The one plan (`goh roadmap`): this repo has none.
 GOH_ROADMAP=none
 
-# Every scanner's floor, at nine tenths of what it read at GOH_GRACE=over
-# on 2026-11-15 (GOH.FLOORREQ; required from 2026-11-23, GOH.GRACEEND).
-GOH_BARE_OPEN_MIN_FILES=6
-GOH_GIT_DEADLINE_MIN_FILES=6
-GOH_INSTALLED_VERSION_MIN_FILES=1
-GOH_MKTEMP_PORTABLE_MIN_FILES=6
-GOH_PLURAL_HEDGE_MIN_FILES=18
-GOH_DEAD_PORT_MIN_FILES=9               # read 11 (2026-11-16, GOH.FLOORREQ)
-GOH_LOCALE_PREFIX_MIN_FILES=6           # read 7
-GOH_WORKFLOW_PINS_MIN_REFS=0      # no workflow (GOH.PUBLICCIUNREADABLE)
-GOH_RELEASE_QUIET_MIN_FILES=1           # read 1 (2026-12-02, WT.RELEASEKIT: tools/ship_release.sh)
-
-# How `goh ship` releases this repo (WT.RELEASEKIT, 2026-12-02). goh refused it ("tags releases but
-# declares no GOH_SHIP_RELEASE"), so v0.1.0 was a hand tag + push. tools/ship_release.sh writes ship's
-# version to Cargo.toml and Cargo.lock's own entry in a `chore: version X` commit, then runs goh's
+# How `goh ship` releases this repo (WT.RELEASEKIT). tools/ship_release.sh writes ship's version to
+# Cargo.toml and Cargo.lock's own entry in a `chore: version X` commit, then runs goh's
 # tools/release-kit/release.sh with --branch main: the gate of record below (reused from the push
 # verdict when the tree differs only in the version files, GOH.RELKITREGATE), tag, push, GitHub
 # release. `--dry-run` plans it all and publishes nothing. No CHANGELOG.md, so no
@@ -74,4 +30,32 @@ GOH_RELEASE_QUIET_MIN_FILES=1           # read 1 (2026-12-02, WT.RELEASEKIT: too
 GOH_SHIP_RELEASE='tools/ship_release.sh {version}'
 GOH_RELEASE_GATE='tools/gate.sh --full'
 GOH_SHIP_INSTALL='./install.sh'
-GOH_LIVE_REGION_MIN_FILES=19            # GOH.LIVEREDRAWGATE canary 2026-12-03 (EST.LIVEREGIONFLOORS)
+
+# Every scanner's floor: a full-scope scan that reads less than this has lost its subject and is
+# red, not clean. Nine tenths of what each read on 2026-12-15; lower one with the tree in the same
+# commit, never to absorb a scan that went blind.
+GOH_BARE_HOOK_INDEX_MIN_FILES=8       # read 9
+GOH_BARE_OPEN_MIN_FILES=8             # read 9
+GOH_BARE_PYTHON_MIN_FILES=5           # read 6
+GOH_BUSY_LOOP_MIN_FILES=8             # read 9
+GOH_CONFLICT_MARKERS_MIN_FILES=38     # read 43
+GOH_DEAD_AFTER_EXEC_MIN_FILES=8       # read 9
+GOH_DEAD_PORT_MIN_FILES=14            # read 16
+GOH_EARLY_EXIT_PIPE_MIN_FILES=8       # read 9
+GOH_EMOJI_MIN_FILES=38                # read 43
+GOH_FILE_LENGTH_MIN_FILES=19          # read 22
+GOH_GIT_DEADLINE_MIN_FILES=8          # read 9
+GOH_INSTALLED_VERSION_MIN_FILES=1     # read 1 (by goh ship's structural step)
+GOH_LIVE_REGION_MIN_FILES=17          # read 19
+GOH_LOCALE_PREFIX_MIN_FILES=8         # read 9
+GOH_MD_LINKS_MIN_LINKS=2              # read 3
+GOH_MKTEMP_PORTABLE_MIN_FILES=8       # read 9
+GOH_PLURAL_HEDGE_MIN_FILES=24         # read 27
+GOH_RELEASE_QUIET_MIN_FILES=1         # read 1
+GOH_SECRETS_MIN_FILES=38              # read 43
+GOH_SHELL_LINT_MIN_FILES=3            # read 4
+GOH_SH_VALUES_MIN_FILES=8             # read 9
+GOH_SPAWN_RULES_MIN_FILES=17          # read 19
+GOH_TAP_WRITES_MIN_FILES=8            # read 9
+GOH_TEST_SUBJECTS_MIN_FILES=14        # read 16
+GOH_UNREAPED_SPAWN_MIN_FILES=14       # read 16

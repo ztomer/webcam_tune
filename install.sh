@@ -12,14 +12,16 @@
 # overrides the URL) and runs that checkout's install.sh.
 #
 # Apple silicon macOS only, and the gate is a hard failure: nothing here has ever run on an Intel
-# Mac or on Linux, so nothing is built there. WEBCAM_TUNE_OS / WEBCAM_TUNE_ARCH override uname so
-# both directions of the gate are testable on one machine. LAUNCHAGENTS_DIR redirects the plist
-# and skips launchctl (tests); PREFIX moves the binary (default ~/.local). Profiles go to
-# ${XDG_CONFIG_HOME:-~/.config}/webcam_tune/profiles, each copied from the repo's profiles/ only
-# when absent: a profile you have edited is never overwritten.
+# Mac or on Linux, so nothing is built there. WEBCAM_TUNE_OS / WEBCAM_TUNE_ARCH override what bash
+# says the machine is, so both directions of the gate are testable on one machine.
+# LAUNCHAGENTS_DIR redirects the plist and skips launchctl (tests); PREFIX moves the binary
+# (default ~/.local). Profiles go to ${XDG_CONFIG_HOME:-~/.config}/webcam_tune/profiles, each
+# copied from the repo's profiles/ only when absent: a profile you have edited is never
+# overwritten.
 #
 # Everything is inside functions and `main` runs on the last line, so a download cut short by
-# `curl | bash` runs nothing at all.
+# `curl | bash` runs nothing at all. A stranger runs it under Apple's bash 3.2, so it stays
+# 3.2-safe; where the house lib is present its guard moves it to bash >= 5 (goh lib/bash5.sh).
 set -euo pipefail
 
 label="io.github.ztomer.webcam-tune"
@@ -32,9 +34,10 @@ profiles="${XDG_CONFIG_HOME:-$HOME/.config}/webcam_tune/profiles"
 # The house TUI lib prints every status line when this machine has it. A stranger's `curl | bash`
 # has no house lib (gates_of_heck is private), so there the lines are plain words: the message, and
 # an error says "error:" on stderr. The marks are the lib's alone (house rule 2, `goh tui-marks`).
-if [ -f "${GOH_DIR:-$HOME/Projects/gates_of_heck}/tui/lib.sh" ]; then
+goh="${GOH_DIR:-$HOME/.local/share/goh/root}"
+if [ -f "$goh/tui/lib.sh" ]; then
     # shellcheck source=/dev/null
-    . "${GOH_DIR:-$HOME/Projects/gates_of_heck}/tui/lib.sh"
+    . "$goh/tui/lib.sh"
 else
     info() { printf '%s\n' "$1"; }
     ok() { printf '%s\n' "$1"; }
@@ -43,7 +46,9 @@ else
 fi
 
 check_platform() {
-    local os="${WEBCAM_TUNE_OS:-$(uname -s)}" arch="${WEBCAM_TUNE_ARCH:-$(uname -m)}"
+    local os="${WEBCAM_TUNE_OS:-$OSTYPE}" arch="${WEBCAM_TUNE_ARCH:-$HOSTTYPE}"
+    case "$os" in darwin*) os=Darwin ;; linux*) os=Linux ;; esac
+    [ "$arch" != aarch64 ] || arch=arm64 # Apple's bash says arm64, Homebrew's aarch64
     case "$os/$arch" in
         Darwin/arm64) return 0 ;;
         Darwin/*) die "unsupported: macOS on $arch. Only Apple silicon Macs are supported." ;;
@@ -51,13 +56,17 @@ check_platform() {
     esac
 }
 
-# The checkout this script sits in, or nothing when it arrived on stdin.
-checkout() {
-    local src="${BASH_SOURCE[0]:-}" dir
-    [ -n "$src" ] && [ -f "$src" ] || return 0
-    dir="$(cd "$(dirname "$src")" && pwd)"
-    grep -qs '^name = "webcam-tune"' "$dir/Cargo.toml" && printf '%s\n' "$dir"
-    return 0
+# Set `here` to the checkout this script sits in, or to nothing when it arrived on stdin.
+find_checkout() {
+    local src="${BASH_SOURCE[0]:-}"
+    here=""
+    [ -f "$src" ] || return 0
+    case "$src" in */*) ;; *) src="./$src" ;; esac
+    here="${src%/*}"
+    if [ -f "$here/Cargo.toml" ]; then
+        case "$(<"$here/Cargo.toml")" in *$'\nname = "webcam-tune"\n'*) return 0 ;; esac
+    fi
+    here=""
 }
 
 # Clone (or refresh) the repo at its newest release tag and run ITS installer.
@@ -70,7 +79,7 @@ bootstrap() {
         git -C "$src" fetch --quiet --tags --force origin
     else
         info "cloning $repo_url into $src"
-        mkdir -p "$(dirname "$src")"
+        mkdir -p "${src%/*}"
         git clone --quiet "$repo_url" "$src"
     fi
     tags="$(git -C "$src" tag --list 'v*' --sort=-version:refname)"
@@ -122,7 +131,7 @@ EOF
 }
 
 remove_all() {
-    [ -n "${LAUNCHAGENTS_DIR:-}" ] || launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    [ -n "${LAUNCHAGENTS_DIR:-}" ] || launchctl bootout "gui/$UID/$label" 2>/dev/null || true
     rm -f "$agents/$label.plist" "$prefix/bin/webcam-tune"
     ok "removed the LaunchAgent and $prefix/bin/webcam-tune (your profiles in $profiles stay)"
 }
@@ -131,7 +140,7 @@ seed_profiles() {
     local here="$1" shipped name
     mkdir -p "$profiles"
     for shipped in "$here"/profiles/*.toml; do
-        name="$(basename "$shipped")"
+        name="${shipped##*/}"
         if [ -f "$profiles/$name" ]; then
             info "keeping your profile $profiles/$name"
         else
@@ -142,15 +151,12 @@ seed_profiles() {
 }
 
 build_and_install() {
-    local here="$1" built
+    local here="$1"
     check_platform
     command -v cargo >/dev/null || die "cargo not found: install Rust from https://rustup.rs"
     info "building (release)"
-    cargo build --release --locked --manifest-path "$here/Cargo.toml"
-    built="$(cargo metadata --format-version 1 --no-deps --manifest-path "$here/Cargo.toml" \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/webcam-tune"
-    mkdir -p "$prefix/bin" "$agents" "$(dirname "$log")"
-    command install -m 0755 "$built" "$prefix/bin/webcam-tune"
+    cargo install --quiet --path "$here" --locked --no-track --force --root "$prefix"
+    mkdir -p "$agents" "${log%/*}"
     "$prefix/bin/webcam-tune" --version >/dev/null || die "the installed binary does not run"
     ok "installed $prefix/bin/webcam-tune"
     seed_profiles "$here"
@@ -160,20 +166,37 @@ build_and_install() {
         ok "wrote $agents/$label.plist (LAUNCHAGENTS_DIR is set, so it was not loaded)"
         return 0
     fi
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$agents/$label.plist"
+    launchctl bootout "gui/$UID/$label" 2>/dev/null || true
+    launchctl bootstrap "gui/$UID" "$agents/$label.plist"
     ok "LaunchAgent $label loaded; it logs to $log"
+}
+
+# The comment block at the top of this file.
+usage() {
+    local line
+    while IFS= read -r line; do
+        case "$line" in
+            '#!'*) ;;
+            '#'*) line="${line#\#}"; printf '%s\n' "${line# }" ;;
+            *) return 0 ;;
+        esac
+    done <"${BASH_SOURCE[0]:?--help needs install.sh as a file}"
 }
 
 main() {
     local here
-    here="$(checkout)"
+    if [ -f "${BASH_SOURCE[0]:-}" ] && [ -f "$goh/lib/bash5.sh" ]; then
+        # shellcheck source=/dev/null
+        . "$goh/lib/bash5.sh" || exit
+        goh_bash5 "$@"
+    fi
+    find_checkout
     case "${1:-}" in
         "") if [ -n "$here" ]; then build_and_install "$here"; else bootstrap "$@"; fi ;;
         --uninstall) remove_all ;;
         --check-platform) check_platform && ok "supported platform" ;;
         --render-plist) render_plist "${2:?BIN}" "${3:?LOG}" "${4:?DIR}" ;;
-        -h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+        -h|--help) usage ;;
         *) die "unknown option $1 (./install.sh --help)" 2 ;;
     esac
 }

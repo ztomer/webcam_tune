@@ -4,7 +4,7 @@
 //! between them. Events arrive in bursts (a wake often re-enumerates the camera too), so they are
 //! coalesced over the config's settle window and applied once.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use crate::profile::Device;
@@ -32,23 +32,22 @@ impl Event {
 /// distinct reasons in arrival order.
 #[must_use]
 pub fn gather(first: Event, events: &Receiver<Event>, settle: Duration) -> Vec<Event> {
-    let mut burst = vec![first];
-    loop {
-        match events.recv_timeout(settle) {
-            Ok(event) if !burst.contains(&event) => burst.push(event),
-            Ok(_) => {}
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return burst,
-        }
-    }
+    coalesce(first, settle, |wait| events.recv_timeout(wait).ok())
 }
 
-/// Block for the next burst, or `None` once every sender is gone.
-#[must_use]
-pub fn next_burst(events: &Receiver<Event>, settle: Duration) -> Option<Vec<Event>> {
-    events
-        .recv()
-        .ok()
-        .map(|first| gather(first, events, settle))
+/// [`gather`], where `next` waits up to the time it is given for one more event.
+fn coalesce(
+    first: Event,
+    settle: Duration,
+    mut next: impl FnMut(Duration) -> Option<Event>,
+) -> Vec<Event> {
+    let mut burst = vec![first];
+    while let Some(event) = next(settle) {
+        if !burst.contains(&event) {
+            burst.push(event);
+        }
+    }
+    burst
 }
 
 /// The cameras a burst is about: each one that appeared, and, after a wake, every camera
@@ -71,9 +70,6 @@ pub fn targets(burst: &[Event]) -> Option<Vec<Device>> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-    use std::thread;
-
     use super::*;
 
     const KIYO: Device = Device {
@@ -85,41 +81,60 @@ mod tests {
         product_id: 0x085E,
     };
 
+    const SETTLE: Duration = Duration::from_millis(1500);
+
+    /// `first` and then `later` events, each that long after the one before it: the bursts they
+    /// come in, waited for in scripted time.
+    fn bursts(first: Event, later: &[(Duration, Event)]) -> Vec<Vec<Event>> {
+        let mut later = later.iter().copied().peekable();
+        let mut bursts = vec![coalesce(first, SETTLE, |wait| {
+            later.next_if(|(after, _)| *after <= wait).map(|(_, e)| e)
+        })];
+        while let Some((_, first)) = later.next() {
+            bursts.push(coalesce(first, SETTLE, |wait| {
+                later.next_if(|(after, _)| *after <= wait).map(|(_, e)| e)
+            }));
+        }
+        bursts
+    }
+
     #[test]
     fn a_burst_is_coalesced_into_its_distinct_reasons_in_order() {
-        let (tx, rx) = mpsc::channel();
-        for event in [
-            Event::Woke,
-            Event::Plugged(KIYO),
-            Event::Woke,
-            Event::Plugged(KIYO),
-        ] {
-            tx.send(event).unwrap();
-        }
+        // The window runs from the last event, a repeat included, not from the first.
+        let later = [Event::Plugged(KIYO), Event::Woke, Event::Plugged(BRIO)];
         assert_eq!(
-            next_burst(&rx, Duration::from_millis(20)),
-            Some(vec![Event::Woke, Event::Plugged(KIYO)])
+            bursts(Event::Woke, &later.map(|event| (SETTLE, event))),
+            [[Event::Woke, Event::Plugged(KIYO), Event::Plugged(BRIO)]]
         );
     }
 
     #[test]
     fn events_after_the_settle_window_start_the_next_burst() {
-        let (tx, rx) = mpsc::channel();
-        tx.send(Event::Started(KIYO)).unwrap();
-        let late = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(200));
-            tx.send(Event::Plugged(KIYO)).unwrap();
-        });
+        let late = SETTLE + Duration::from_millis(1);
         assert_eq!(
-            next_burst(&rx, Duration::from_millis(20)),
-            Some(vec![Event::Started(KIYO)])
+            bursts(
+                Event::Started(KIYO),
+                &[(late, Event::Plugged(KIYO)), (late, Event::Woke)]
+            ),
+            [
+                [Event::Started(KIYO)],
+                [Event::Plugged(KIYO)],
+                [Event::Woke]
+            ]
         );
+    }
+
+    #[test]
+    fn a_burst_is_read_from_the_agents_channel() {
+        let (events, received) = std::sync::mpsc::channel();
+        // The event comes while the burst is open; with its sender gone the burst ends there, not
+        // after the window.
+        let sender = std::thread::spawn(move || events.send(Event::Woke).unwrap());
         assert_eq!(
-            next_burst(&rx, Duration::from_millis(20)),
-            Some(vec![Event::Plugged(KIYO)])
+            gather(Event::Started(KIYO), &received, Duration::MAX),
+            [Event::Started(KIYO), Event::Woke]
         );
-        late.join().unwrap();
-        assert_eq!(next_burst(&rx, Duration::from_millis(20)), None);
+        sender.join().unwrap();
     }
 
     #[test]

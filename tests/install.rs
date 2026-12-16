@@ -1,32 +1,152 @@
-//! install.sh: the platform gate refuses every combination but Apple silicon macOS (both
-//! directions, on one machine, through the `WEBCAM_TUNE_OS` / `WEBCAM_TUNE_ARCH` seam), and the `LaunchAgent` it
-//! renders is a valid plist that runs the installed binary's `watch`.
+//! install.sh, run under Apple's `/bin/bash` (3.2) with no house lib, as a stranger's
+//! `curl | bash` runs it: its answers one by one, a real install and uninstall, and the one-line
+//! path from a git remote.
 
 #![cfg(test)]
 
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use core_foundation::data::CFData;
+use core_foundation::propertylist;
+
+mod common {
+    pub mod program;
+    pub mod scratch;
+}
+use common::program::{commit, git, own_git_config, program};
+use common::scratch::Scratch;
+
+const INSTALLER: &str = include_str!("../install.sh");
 const SHIPPED: &str = include_str!("../profiles/kiyo-pro.toml");
 
-fn install_sh(args: &[&str], os: &str, arch: &str) -> Output {
-    Command::new("bash")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))
-        .args(args)
-        .env("WEBCAM_TUNE_OS", os)
-        .env("WEBCAM_TUNE_ARCH", arch)
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
+/// Sourced after `install.sh` (all but its last line, `main "$@"`): each case runs in a subshell
+/// with the script's own `set -e`, its streams and its exit status in files of its name. `git`
+/// and `cargo` only say they were reached.
+const CASES: &str = r#"
+set +e
+case_() {
+    local name="$1"; shift
+    ( set -e; "$@" ) >"$OUT/$name.out" 2>"$OUT/$name.err"
+    printf '%s' "$?" >"$OUT/$name.rc"
+}
+git() { echo "git was reached" >&2; exit 9; }
+cargo() { echo "cargo was reached" >&2; exit 9; }
+case_ this-mac main --check-platform
+for machine in Darwin/arm64 Darwin/x86_64 Darwin/i386 Linux/x86_64 Linux/aarch64; do
+    WEBCAM_TUNE_OS="${machine%/*}" WEBCAM_TUNE_ARCH="${machine#*/}" \
+        case_ "${machine/\//-}" main --check-platform
+done
+OSTYPE=linux-gnu HOSTTYPE=aarch64 case_ said-by-bash main --check-platform
+WEBCAM_TUNE_OS=Linux case_ clone-refused bootstrap
+WEBCAM_TUNE_OS=Linux case_ build-refused build_and_install .
+case_ clone-reached bootstrap
+case_ build-reached build_and_install .
+case_ unknown-option main --frobnicate
+case_ help main --help
+case_ plist main --render-plist /opt/wt/bin/webcam-tune /tmp/wt.log /tmp/wt/profiles
+"#;
+
+#[test]
+fn the_installer_answers_each_option_and_refuses_every_other_machine() {
+    let dir = Scratch::new("install-cases");
+    let functions = INSTALLER
+        .strip_suffix("\nmain \"$@\"\n")
+        .expect("install.sh ends by handing every argument to main");
+    let script = dir.write("install.sh", &format!("{functions}\n{CASES}"));
+    let shell = program("/bin/bash")
+        .arg(script)
+        .env("OUT", &*dir)
+        .env("GOH_DIR", dir.join("no-house-lib"))
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env_remove("WEBCAM_TUNE_OS")
+        .env_remove("WEBCAM_TUNE_ARCH")
         .output()
-        .unwrap()
+        .unwrap();
+    assert!(
+        shell.status.success() && shell.stderr.is_empty(),
+        "{}",
+        said(&shell)
+    );
+    let case = |name: &str| {
+        let read =
+            |part: &str| std::fs::read_to_string(dir.join(format!("{name}.{part}"))).expect(name);
+        (read("rc"), read("out"), read("err"))
+    };
+
+    // Without the house lib a line is the message in plain words: no mark drawn by hand (house
+    // rule 2, `goh tui-marks`); an error says so, on stderr.
+    let supported = ("0".into(), "supported platform\n".into(), String::new());
+    assert_eq!(case("this-mac"), supported);
+    assert_eq!(case("Darwin-arm64"), supported);
+    for (name, why) in [
+        ("Darwin-x86_64", "macOS on x86_64. "),
+        ("Darwin-i386", "macOS on i386. "),
+        ("Linux-x86_64", "Linux/x86_64. "),
+        ("Linux-aarch64", "Linux/arm64. "),
+        ("said-by-bash", "Linux/arm64. "),
+        ("clone-refused", "Linux/arm64. "),
+        ("build-refused", "Linux/arm64. "),
+    ] {
+        let (rc, out, err) = case(name);
+        assert_eq!((&*rc, &*out), ("1", ""), "{name}");
+        assert!(
+            err.starts_with(&format!("error: unsupported: {why}")) && err.lines().count() == 1,
+            "{name}: {err}"
+        );
+    }
+    // The two refusals above came before a clone and a build that this machine does reach.
+    assert_eq!(case("clone-reached").2, "git was reached\n");
+    assert_eq!(case("build-reached").2, "cargo was reached\n");
+
+    let (rc, _, err) = case("unknown-option");
+    assert_eq!(rc, "2");
+    assert!(
+        err.starts_with("error: unknown option --frobnicate"),
+        "{err}"
+    );
+
+    let (rc, help, _) = case("help");
+    assert_eq!(rc, "0");
+    assert!(
+        help.starts_with("install.sh -- build webcam-tune"),
+        "{help}"
+    );
+    assert!(help.contains("\n  ./install.sh --uninstall "), "{help}");
+    assert!(!help.contains("set -euo"), "only the comment block: {help}");
+
+    let (rc, plist, _) = case("plist");
+    assert_eq!(rc, "0");
+    assert!(is_a_plist(&plist), "{plist}");
+    assert!(!is_a_plist(&plist.replace("</dict>", "")));
+    assert!(plist.contains(
+        "<string>/opt/wt/bin/webcam-tune</string>\n        <string>watch</string>\n        \
+             <string>--profiles-dir</string>\n        <string>/tmp/wt/profiles</string>"
+    ));
+    assert!(plist.contains("<key>StandardErrorPath</key>\n    <string>/tmp/wt.log</string>"));
+    assert!(plist.contains("<key>KeepAlive</key>\n    <true/>"));
 }
 
-/// The child `cargo build` as a user's shell runs it. Under the coverage gate this test process
+/// Whether Core Foundation, which is what launchd reads a plist with, parses `text`.
+fn is_a_plist(text: &str) -> bool {
+    let data = CFData::from_buffer(text.as_bytes());
+    propertylist::create_with_data(data, propertylist::kCFPropertyListImmutable).is_ok()
+}
+
+fn said(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// The child `cargo install` as a user's shell runs it. Under the coverage gate this test process
 /// carries `cargo llvm-cov`'s instrumented-build environment (its rustc wrapper and flags, its
-/// target and build dirs, the profile file), and a child that inherited it built the installer's
-/// release binary instrumented, into the coverage cache, serialised behind the other install
-/// test's build. The push gate names its build dir in a config file, never this environment, so
-/// clearing it leaves the gate's own warm build dir in force.
+/// target and build dirs, the profile file), and a child that inherited it would build the release
+/// binary instrumented, into the coverage cache. The push gate names its build dir in a config
+/// file, never this environment, so clearing it leaves the gate's own warm build dir in force.
 fn as_a_user_builds(cmd: &mut Command) -> &mut Command {
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();
@@ -49,138 +169,32 @@ fn as_a_user_builds(cmd: &mut Command) -> &mut Command {
 }
 
 #[test]
-fn only_apple_silicon_macos_passes_the_platform_gate() {
-    assert!(
-        install_sh(&["--check-platform"], "Darwin", "arm64")
-            .status
-            .success()
-    );
-    for (os, arch) in [
-        ("Darwin", "x86_64"),
-        ("Linux", "x86_64"),
-        ("Linux", "aarch64"),
-        ("Darwin", "i386"),
-    ] {
-        let out = install_sh(&["--check-platform"], os, arch);
-        assert!(!out.status.success(), "{os}/{arch} must be refused");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("unsupported"),
-            "{os}/{arch} must say why"
-        );
-    }
-}
-
-/// On a machine without the house TUI lib (a stranger's `curl | bash`), the installer's own
-/// helpers print plain text: no Kare mark drawn by hand (house rule 2, `goh tui-marks`), and an
-/// error still says so in words, on stderr, with the reason.
-#[test]
-fn without_the_house_lib_the_installer_prints_plain_text() {
-    let no_lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
-    assert!(!no_lib.join("tui/lib.sh").exists());
-    let run = |os: &str, arch: &str| {
-        Command::new("bash")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))
-            .arg("--check-platform")
-            .env("GOH_DIR", &no_lib)
-            .env("WEBCAM_TUNE_OS", os)
-            .env("WEBCAM_TUNE_ARCH", arch)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    };
-    let marks = ['\u{2192}', '\u{b7}', '\u{2713}', '\u{2717}', '\u{26a0}'];
-    let supported = run("Darwin", "arm64");
-    assert!(supported.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&supported.stdout),
-        "supported platform\n"
-    );
-    let refused = run("Linux", "x86_64");
-    assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.starts_with("error: unsupported: Linux/x86_64"),
-        "{stderr}"
-    );
-    for out in [&supported, &refused] {
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(!text.contains(marks), "a hand-drawn mark: {text}");
-    }
-}
-
-#[test]
-fn the_rendered_launch_agent_is_valid_and_runs_watch() {
-    let out = install_sh(
-        &[
-            "--render-plist",
-            "/opt/wt/bin/webcam-tune",
-            "/tmp/wt.log",
-            "/tmp/wt/profiles",
-        ],
-        "Darwin",
-        "arm64",
-    );
-    assert!(out.status.success());
-    let plist = String::from_utf8(out.stdout).unwrap();
-    assert!(plist.contains(
-        "<string>/opt/wt/bin/webcam-tune</string>\n        <string>watch</string>\n        \
-             <string>--profiles-dir</string>\n        <string>/tmp/wt/profiles</string>"
-    ));
-    assert!(plist.contains("<key>KeepAlive</key>\n    <true/>"));
-    let file = std::env::temp_dir().join(format!("webcam-agent-{}.plist", std::process::id()));
-    std::fs::write(&file, &plist).unwrap();
-    let lint = Command::new("plutil")
-        .arg("-lint")
-        .arg(&file)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    std::fs::remove_file(&file).unwrap();
-    assert!(
-        lint.status.success(),
-        "{}",
-        String::from_utf8_lossy(&lint.stdout)
-    );
-}
-
-#[test]
-fn an_unknown_option_is_bad_usage() {
-    let out = install_sh(&["--frobnicate"], "Darwin", "arm64");
-    assert_eq!(out.status.code(), Some(2));
-}
-
-#[test]
 fn a_full_install_and_uninstall_lands_and_removes_every_file() {
     // The whole path, not just the seams: a shell function named like the command it calls
     // (`install` calling `install -m`) once recursed forever here with every other test green.
-    let root = std::env::temp_dir().join(format!("webcam-install-{}", std::process::id()));
+    let root = Scratch::new("install");
     let (prefix, agents, xdg) = (root.join("prefix"), root.join("agents"), root.join("xdg"));
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let run = |args: &[&str]| {
-        as_a_user_builds(&mut Command::new("bash"))
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))
+        let out = as_a_user_builds(&mut program("/bin/bash"))
+            .arg(here.join("install.sh"))
             .args(args)
+            // Not the checkout's root: the installer names every path it reads. Inside the
+            // checkout, because cargo finds the gate's build dir from here.
+            .current_dir(here.join("src"))
+            .env("GOH_DIR", root.join("no-house-lib"))
             .env("PREFIX", &prefix)
             .env("LAUNCHAGENTS_DIR", &agents)
             .env("XDG_CONFIG_HOME", &xdg)
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::null())
             .output()
-            .unwrap()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", said(&out));
+        said(&out)
     };
-    let installed = run(&[]);
-    assert!(
-        installed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&installed.stderr)
-    );
+    run(&[]);
     let bin = prefix.join("bin/webcam-tune");
-    let version = Command::new(&bin)
+    let version = program(bin.to_str().unwrap())
         .arg("--version")
-        .stdin(Stdio::null())
         .output()
         .unwrap();
     assert_eq!(
@@ -188,128 +202,73 @@ fn a_full_install_and_uninstall_lands_and_removes_every_file() {
         format!("webcam-tune {}", env!("CARGO_PKG_VERSION"))
     );
     let plist = agents.join("io.github.ztomer.webcam-tune.plist");
-    assert!(
-        std::fs::read_to_string(&plist)
-            .unwrap()
-            .contains(&bin.display().to_string())
-    );
+    let agent = std::fs::read_to_string(&plist).unwrap();
+    assert!(is_a_plist(&agent) && agent.contains(bin.to_str().unwrap()));
     // Every shipped profile is seeded, and a second install keeps an edited one.
     let profile = xdg.join("webcam_tune/profiles/kiyo-pro.toml");
     assert_eq!(std::fs::read_to_string(&profile).unwrap(), SHIPPED);
     std::fs::write(&profile, "edited").unwrap();
-    assert!(run(&[]).status.success());
+    let again = run(&[]);
+    assert!(again.contains("keeping your profile"), "{again}");
     assert_eq!(std::fs::read_to_string(&profile).unwrap(), "edited");
-    assert!(run(&["--uninstall"]).status.success());
+    run(&["--uninstall"]);
     assert!(profile.exists(), "uninstall keeps the profiles");
     assert!(!bin.exists() && !plist.exists());
-    std::fs::remove_dir_all(&root).unwrap();
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "core.hooksPath=/dev/null",
-        ])
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+/// What the remote holds as install.sh: it records which commit it came from, the path it was
+/// started by and how many arguments it got. What the real one does from here is the full
+/// install's test.
+fn recorder(commit: &str) -> String {
+    format!("printf '%s\\n' '{commit}' \"${{BASH_SOURCE[0]}}\" \"$#\" >\"$RECORD\"\n")
 }
 
 #[test]
-fn the_one_line_installer_clones_the_newest_release_and_installs_from_it() {
-    // `curl ... | bash`: the script arrives on stdin with no checkout beside it. The "remote" is
-    // a repository made from this working tree, tagged v9.9.9 above an older v1.0.0.
-    let root = std::env::temp_dir().join(format!("webcam-oneline-{}", std::process::id()));
-    drop(std::fs::remove_dir_all(&root));
+fn the_one_line_installer_runs_the_newest_releases_installer_from_its_clone() {
+    // `curl ... | bash`: the script arrives on stdin with no checkout beside it.
+    let root = Scratch::new("oneline");
     let remote = root.join("remote");
     std::fs::create_dir_all(&remote).unwrap();
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let listed = Command::new("git")
-        .arg("-C")
-        .arg(here)
-        // Tracked paths only: `--others` lists an untracked nested repository (CI checks
-        // gates_of_heck out at `goh/`) as a directory, which `fs::copy` refuses.
-        .args(["ls-files", "--cached"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    for file in String::from_utf8(listed.stdout).unwrap().lines() {
-        let source = here.join(file);
-        // A tracked path deleted in the working tree, or a submodule, is not a regular file.
-        if !source.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            continue;
-        }
-        let target = remote.join(file);
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::copy(source, target).unwrap();
-    }
-    git(&remote, &["init", "-q", "-b", "main"]);
-    git(&remote, &["add", "-A"]);
-    git(&remote, &["commit", "-q", "-m", "old"]);
-    git(&remote, &["tag", "v1.0.0"]);
-    std::fs::write(remote.join("NEWEST"), "").unwrap();
-    git(&remote, &["add", "-A"]);
-    git(&remote, &["commit", "-q", "-m", "new"]);
-    git(&remote, &["tag", "v9.9.9"]);
+    git(&remote, &["init", "-q", "-b", "main"], "");
+    // The newest release by version is neither the last commit made nor the last tag by text.
+    let commits = ["refs/kept/v10.0.0", "refs/kept/v9.9.0", "refs/heads/main"]
+        .map(|on| commit(on, &[("install.sh", &recorder(on))]));
+    git(&remote, &["fast-import", "--quiet"], &commits.concat());
 
-    let script = std::fs::read(here.join("install.sh")).unwrap();
-    // Its own target and build dirs, inside the root, and the release profile without LTO: the
-    // subject here is the bootstrap (newest tag, cloned, its installer run); the shipped profile's
-    // whole-program link is built by the full install above, and here it cost 4 of 7 s.
-    let mut child = as_a_user_builds(&mut Command::new("bash"))
-        .current_dir(&root)
-        .env("CARGO_TARGET_DIR", root.join("cargo-target"))
-        .env("CARGO_BUILD_BUILD_DIR", root.join("cargo-build"))
-        .env("CARGO_PROFILE_RELEASE_LTO", "false")
-        .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
-        .env("WEBCAM_TUNE_REPO", &remote)
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("PREFIX", root.join("prefix"))
-        .env("LAUNCHAGENTS_DIR", root.join("agents"))
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(&mut child.stdin.take().unwrap(), &script).unwrap();
-    let out = child.wait_with_output().unwrap();
-    let log = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(out.status.success(), "{log}");
-    assert!(log.contains("using release v9.9.9"), "{log}");
+    let install = || {
+        let mut child = own_git_config(&mut program("/bin/bash"))
+            .current_dir(&*root)
+            .env("GOH_DIR", root.join("no-house-lib"))
+            .env("RECORD", root.join("record"))
+            .env("WEBCAM_TUNE_REPO", &remote)
+            .env("XDG_DATA_HOME", root.join("data"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let sent = child.stdin.take().unwrap().write_all(INSTALLER.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        assert!(sent.is_ok() && out.status.success(), "{}", said(&out));
+        let record = std::fs::read_to_string(root.join("record")).unwrap();
+        (said(&out), record)
+    };
+    let clone = root.join("data/webcam_tune/src/install.sh");
+    let ran = |from: &str| format!("{from}\n{}\n0\n", clone.display());
+
+    let (log, record) = install();
+    assert!(log.contains("no release tag yet"), "{log}");
+    assert_eq!(record, ran("refs/heads/main"));
+
+    // Two releases later the same line updates the clone it made.
+    for tag in ["v10.0.0", "v9.9.0"] {
+        let refs = remote.join(".git/refs");
+        std::fs::rename(refs.join("kept").join(tag), refs.join("tags").join(tag)).unwrap();
+    }
+    let (log, record) = install();
     assert!(
-        root.join("data/webcam_tune/src/NEWEST").exists(),
-        "checked out the newest tag"
+        log.contains("updating") && log.contains("using release v10.0.0"),
+        "{log}"
     );
-    assert!(root.join("prefix/bin/webcam-tune").exists());
-    assert!(
-        root.join("config/webcam_tune/profiles/kiyo-pro.toml")
-            .exists()
-    );
-    // The clone's build stays in the test's own root and goes with it: its workspace path is new
-    // every run, so a build dir keyed on that path (~/.cargo/build/<hash>) is a cold 56 MB left
-    // behind per run.
-    assert!(
-        root.join("cargo-build/release").is_dir(),
-        "the clone built inside the test root"
-    );
-    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(record, ran("refs/kept/v10.0.0"));
 }

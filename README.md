@@ -27,8 +27,10 @@ anywhere else.
 
 ## Install
 
-The one-liner above needs `git` (Xcode command line tools) and Rust
-([rustup.rs](https://rustup.rs)). It clones this repo into `~/.local/share/webcam_tune/src` at
+The one-liner above needs `git` (Xcode command line tools) and Rust 1.100 or newer
+([rustup.rs](https://rustup.rs)). It also needs read access to the author's `gates_of_heck`
+repository, which is private: the terminal-output crate comes from there, and without it the build
+stops at fetching that crate. It clones this repo into `~/.local/share/webcam_tune/src` at
 its newest release tag, then:
 
 - builds and installs `~/.local/bin/webcam-tune`,
@@ -134,9 +136,14 @@ To add a camera, copy a profile, set its `[device]` ids (`ioreg -p IOUSB -l | gr
 
 ```bash
 cargo test               # unit tests (a fake camera that behaves like the measured one),
-                         # the binary as a user runs it, and the installer end to end
-./tools/gate.sh --full   # the full gate: fmt, pedantic clippy, audit, coverage floor
+                         # the binary as a user runs it, the installer end to end,
+                         # and the release script in a throwaway repository
+cargo test --test live_camera -- --ignored   # with a Kiyo Pro attached; writes back what it reads
+./tools/gate.sh --full   # the full gate: fmt, pedantic clippy, audit, coverage floors, and the
+                         # notification code under the address sanitizer (nightly Rust)
 ```
+
+The gate, the git hooks and the release script run from a `gates_of_heck` checkout (`GOH_DIR`).
 
 `unsafe` lives in `src/notify.rs` only (the IOKit plug-in and wake notifications), held there by
 `tests/unsafe_scope.rs`.

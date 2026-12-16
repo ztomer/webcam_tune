@@ -24,11 +24,13 @@
 # Pinned by tests/ship_release.rs.
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GOH="${GOH_DIR:-${GOH:-$HOME/Projects/gates_of_heck}}"
-# shellcheck disable=SC1091
+GOH="${GOH_DIR:-${GOH:-$HOME/.local/share/goh/root}}"
+# bash >= 5, never Apple's 3.2 (goh lib/bash5.sh): re-execs under one, or dies naming the fix.
+# shellcheck source=/dev/null
+. "$GOH/lib/bash5.sh" || exit; goh_bash5 "$@"
+# shellcheck source=/dev/null
 . "$GOH/tui/lib.sh"
-cd "$ROOT" || exit 1
+cd "${BASH_SOURCE[0]%/*}/.." || die "no checkout around ${BASH_SOURCE[0]}"
 
 V="${1:-}"
 V="${V#v}"
@@ -41,9 +43,28 @@ unset _arg
 
 TAG_V="$(git tag --list 'v*' --sort=-v:refname | grep -E -m 1 '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
 TAG_V="${TAG_V#v}"
-# The [package] table's own version line: a dependency table's `version` never counts.
-TREE_V="$(awk '/^\[/{p = ($0 == "[package]")} p && /^version = "/{gsub(/"/, "", $3); print $3; exit}' Cargo.toml)"
-LOCK_OF() { awk 'prev == "name = \"webcam-tune\"" && /^version = "/{gsub(/"/, "", $3); print $3; exit} {prev = $0}' Cargo.lock; }
+# Put the first `version = "..."` after the line $2 of file $1 in OWN, and write $3 over it when
+# given: a dependency's own version never counts, and `cargo update` would resolve the whole
+# graph. Returns 1 when there is no such line.
+own_version() {
+    local i here=0 lines
+    OWN=""
+    mapfile -t lines <"$1"
+    for i in "${!lines[@]}"; do
+        if [ "${lines[i]}" = "$2" ]; then
+            here=1
+        elif [ "$here" = 1 ] && [[ "${lines[i]}" =~ ^version\ =\ \"(.*)\" ]]; then
+            OWN="${BASH_REMATCH[1]}"
+            [ -n "${3:-}" ] || return 0
+            lines[i]="version = \"$3\""
+            printf '%s\n' "${lines[@]}" >"$1"
+            return
+        fi
+    done
+    return 1
+}
+own_version Cargo.toml '[package]'
+TREE_V="$OWN"
 START="$(git rev-parse HEAD)"
 BUMPED=0
 
@@ -54,14 +75,9 @@ if [ "$TREE_V" != "$V" ]; then
         info "[dry-run] would write Cargo.toml and Cargo.lock $TREE_V -> $V and commit 'chore: version $V'"
     else
         section "Cargo.toml and Cargo.lock $TREE_V -> $V"
-        # One line each, written in place: `cargo update` would resolve the whole graph.
-        awk -v v="$V" '/^\[/{p = ($0 == "[package]")} p && !done && /^version = "/{print "version = \"" v "\""; done = 1; next} {print}' \
-            Cargo.toml >Cargo.toml.ship && mv Cargo.toml.ship Cargo.toml
-        awk -v v="$V" 'prev == "name = \"webcam-tune\"" && /^version = "/{print "version = \"" v "\""; prev = ""; next} {print; prev = $0}' \
-            Cargo.lock >Cargo.lock.ship && mv Cargo.lock.ship Cargo.lock
-        if [ "$(LOCK_OF)" != "$V" ]; then
+        if ! own_version Cargo.toml '[package]' "$V" || ! own_version Cargo.lock 'name = "webcam-tune"' "$V"; then
             git checkout -q -- Cargo.toml Cargo.lock
-            die "Cargo.lock's webcam-tune entry was not written to $V; nothing is committed"
+            die "Cargo.toml and Cargo.lock's webcam-tune entry were not both written to $V; nothing is committed"
         fi
         git add Cargo.toml Cargo.lock
         if ! git commit -q -m "chore: version $V" \

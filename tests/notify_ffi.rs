@@ -38,9 +38,12 @@ fn the_agent_registers_reports_what_is_attached_and_keeps_running() {
             Ok(Event::Started(device))
         );
     }
-    // Only the attached device is reported; the absent one never is.
+    // Only the attached device is reported. The absent one was registered first, so its report
+    // would have come first; with nothing attached, the wait also covers the registration itself.
+    // time-ok: that nothing arrives has no event to wait for.
+    let quiet = if attached.is_some() { 100 } else { 500 };
     assert_eq!(
-        received.recv_timeout(Duration::from_millis(500)),
+        received.recv_timeout(Duration::from_millis(quiet)),
         Err(mpsc::RecvTimeoutError::Timeout)
     );
     // `run` returns only on a failed registration; the agent is asleep on its run loop.
