@@ -197,7 +197,7 @@ pub fn show(camera: &dyn Uvc, wanted: &Settings) -> Result<Vec<String>, Error> {
 /// Now, in the Mac's own time zone, as RFC 3339 with its offset: what log lines carry.
 #[must_use]
 pub fn stamp() -> String {
-    jiff::Zoned::now()
+    jiff::ZonedDateTime::now()
         .strftime("%Y-%m-%dT%H:%M:%S%:z")
         .to_string()
 }
@@ -205,7 +205,7 @@ pub fn stamp() -> String {
 /// Today's date in the Mac's own time zone, `YYYY-MM-DD`: what a profile's `updated` records.
 #[must_use]
 pub fn today() -> String {
-    jiff::Zoned::now().date().to_string()
+    jiff::ZonedDateTime::now().date().to_string()
 }
 
 #[cfg(test)]
