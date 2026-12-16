@@ -130,8 +130,21 @@ render_plist() {
 EOF
 }
 
+# Unload the LaunchAgent and wait until launchd has let it go: `bootout` returns while the old
+# process is still stopping, and a `bootstrap` issued then fails with "5: Input/output error",
+# which leaves no agent loaded.
+unload_agent() {
+    local target="gui/$UID/$label" polls=0
+    launchctl bootout "$target" 2>/dev/null || true
+    while launchctl print "$target" >/dev/null 2>&1; do
+        polls=$((polls + 1))
+        [ "$polls" -lt 200 ] || die "the old LaunchAgent is still stopping after 20 s; run the installer again"
+        sleep 0.1
+    done
+}
+
 remove_all() {
-    [ -n "${LAUNCHAGENTS_DIR:-}" ] || launchctl bootout "gui/$UID/$label" 2>/dev/null || true
+    [ -n "${LAUNCHAGENTS_DIR:-}" ] || unload_agent
     rm -f "$agents/$label.plist" "$prefix/bin/webcam-tune"
     ok "removed the LaunchAgent and $prefix/bin/webcam-tune (your profiles in $profiles stay)"
 }
@@ -166,7 +179,7 @@ build_and_install() {
         ok "wrote $agents/$label.plist (LAUNCHAGENTS_DIR is set, so it was not loaded)"
         return 0
     fi
-    launchctl bootout "gui/$UID/$label" 2>/dev/null || true
+    unload_agent
     launchctl bootstrap "gui/$UID" "$agents/$label.plist"
     ok "LaunchAgent $label loaded; it logs to $log"
 }

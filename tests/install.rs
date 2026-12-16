@@ -46,6 +46,13 @@ case_ build-reached build_and_install .
 case_ unknown-option main --frobnicate
 case_ help main --help
 case_ plist main --render-plist /opt/wt/bin/webcam-tune /tmp/wt.log /tmp/wt/profiles
+# launchd answers `print` for the old agent until it has stopped: here for $stops asks, then not.
+asks=0
+launchctl() { echo "$1"; [ "$1" = print ] || return 0; asks=$((asks + 1)); [ "$asks" -le "$stops" ]; }
+launchctl_said() { unload_agent; echo "asked $asks"; }
+sleep() { :; }
+stops=3 case_ unload-waits launchctl_said
+stops=1000 case_ unload-stuck unload_agent
 "#;
 
 #[test]
@@ -126,6 +133,16 @@ fn the_installer_answers_each_option_and_refuses_every_other_machine() {
     ));
     assert!(plist.contains("<key>StandardErrorPath</key>\n    <string>/tmp/wt.log</string>"));
     assert!(plist.contains("<key>KeepAlive</key>\n    <true/>"));
+
+    // A bootstrap issued while launchd still holds the old agent fails and leaves none loaded.
+    let gone = ("0".into(), "bootout\nasked 4\n".into(), String::new());
+    assert_eq!(case("unload-waits"), gone);
+    let (rc, _, err) = case("unload-stuck");
+    assert_eq!(rc, "1");
+    assert!(
+        err.starts_with("error: the old LaunchAgent is still stopping"),
+        "{err}"
+    );
 }
 
 /// Whether Core Foundation, which is what launchd reads a plist with, parses `text`.
